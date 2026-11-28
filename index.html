@@ -30,6 +30,7 @@
             <li><a href="#part3">Part 3: Object collisions</a></li>
             <li><a href="#part4">Part 4: Self-collisions</a></li>
             <li><a href="#part5">Part 5: Shaders</a></li>
+            <li><a href="#ai">AI acknowledgement</a></li>
         </ul>
     </nav>
 
@@ -37,7 +38,8 @@
         <h2 id="overview">Overview</h2>
         <p>For this homework I built a cloth simulator out of a grid of point masses connected by springs. I started by laying out the grid and its structural, shearing, and bending springs, then used damped Verlet integration to move the masses under gravity and spring forces. From there I added collisions so the cloth can land on spheres and planes without passing through them, plus a spatial map that cuts down how many point-mass pairs need to be checked for self-collision. The last part was writing GPU shaders for diffuse and Blinn-Phong lighting, texture mapping, bump and displacement mapping, and mirror reflections from an environment map.</p>
         <p>One thing that helped throughout was keeping the physics and the rendering separate in my head. Changing stiffness or density changes how the cloth actually moves, while changing a fragment shader only changes how that same geometry is lit. Displacement mapping sits in between, since it moves the rendered vertices without touching the simulated masses on the CPU. Because of this split, I could pause on a single pose and flip between shaders without restarting the simulation, which made the comparisons much easier to line up.</p>
-        <p>The main bugs I ran into were keeping point-mass pointers valid, getting the signs right on spring forces, stopping the cloth from over-stretching, avoiding divide-by-zero when two masses land on exactly the same spot, and giving the shaders a valid tangent frame.</p>
+        <p>The main problems I ran into were keeping point-mass pointers valid, getting the signs right on spring forces, stopping the cloth from over-stretching, avoiding divide-by-zero when two masses land on exactly the same spot, and giving the shaders a valid tangent frame. I fixed these by adding every mass before creating any springs, writing each spring force as equal and opposite pulls along the spring, capping springs at 110% of their rest length, falling back to a previous or fixed direction when two positions overlap, and building the tangent frame per fragment instead of assuming a fixed one. Each fix is covered in more detail in its part below.</p>
+        <p>The most interesting thing I learned was how closely density and stiffness are tied together. Going in, I expected a heavier cloth to simply fall faster, but since gravity accelerates every mass the same amount, the only thing that really changes the cloth's behavior is the ratio between stiffness and density. Doubling one has the same effect as halving the other, and that same pattern showed up in the pinned, sphere, and self-collision scenes.</p>
     </section>
 
     <section aria-labelledby="part1">
@@ -130,7 +132,7 @@
         <p><code>Sphere::collide</code> checks whether a mass's current position is on or inside the sphere. If a free mass is inside, I take the direction from the sphere's center to that mass, normalize it, and extend it out to the radius to get the tangent point. The correction is then measured from <code>last_position</code> and scaled by \(1-f\), where \(f\) is the sphere's friction:</p>
         <div class="equation">\[\mathbf{p}_{\mathrm{tan}}=\mathbf{o}+r\frac{\mathbf{p}-\mathbf{o}}{\|\mathbf{p}-\mathbf{o}\|},\qquad \mathbf{p}_{\mathrm{new}}=\mathbf{p}_{\mathrm{last}}+(1-f)(\mathbf{p}_{\mathrm{tan}}-\mathbf{p}_{\mathrm{last}}).\]</div>
         <p>If a mass lands exactly on the center, I fall back to a fixed direction, and pinned masses are never moved. This follows the assignment's simple position-correction approach rather than a full continuous collision or friction solver.</p>
-        <h3>Resting on the sphere — stiffness comparison</h3>
+        <h3>Resting on the sphere — <code>sphere.json</code> stiffness comparison</h3>
         <div class="compare three">
             <figure><img src="images/part3_sphere_rest_ks_500.png" alt="Cloth resting on a sphere with ks 500"><figcaption><strong>\(k_s=500\).</strong></figcaption></figure>
             <figure><img src="images/part3_sphere_rest_ks_5000.png" alt="Cloth resting on a sphere with ks 5000"><figcaption><strong>\(k_s=5000\)</strong> (default).</figcaption></figure>
@@ -226,7 +228,12 @@
         </div>
         <h3>Capture controls and optional custom shader</h3>
         <p>I added a <strong>Show cloth</strong> checkbox that hides just the cloth, so I could get clean sphere screenshots without anything in the way. It doesn't stop the physics, so I also paused the simulation for each capture. The isolated Phong shaders are only there for the comparisons above and aren't meant as an extra custom material.</p>
-        <p>I didn't write a separate custom shader, and the provided <code>Custom</code> placeholder isn't being submitted as extra credit.</p>
+        <p>I didn't write a separate custom shader, and the provided <code>Custom</code> placeholder isn't being submitted as extra credit. I'm not claiming any extra credit items for this homework.</p>
+    </section>
+
+    <section aria-labelledby="ai">
+        <h2 id="ai">AI acknowledgement</h2>
+        <p>I used an LLM to help with formatting this writeup's HTML and CSS, and with editing the wording and sentence structure of the writeup so it read more clearly. I also used it for conceptual understanding of the technical parts of the implementation, like mass-spring forces, Verlet integration, collision correction, spatial hashing, and the Blinn-Phong, bump, and displacement shaders, which helped me design my solutions for each part.</p>
     </section>
 </main>
 </body>
