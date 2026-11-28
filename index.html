@@ -1,109 +1,233 @@
-<html>
-	<head>
-		<script src='https://cdnjs.cloudflare.com/ajax/libs/mathjax/2.7.4/MathJax.js?config=default'></script>
-		<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&display=swap" rel="stylesheet">
-		<style>
-			h1 {
-				text-align: center;
-			}
+<!DOCTYPE html>
+<html lang="en-US">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>CS184 HW4 — Cloth Simulation and Shaders</title>
+    <meta name="description" content="Homework 4 report: mass-spring cloth, numerical integration, collisions, spatial hashing, and GLSL materials.">
+    <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400&family=IBM+Plex+Sans:wght@500;600&family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,600;1,8..60,400&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="styles.css">
+    <script defer src="image-magnifier.js"></script>
+    <script>
+        window.MathJax = { tex: { inlineMath: [['\\(', '\\)']], displayMath: [['\\[', '\\]']] } };
+    </script>
+    <script defer src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-chtml.js"></script>
+</head>
+<body>
+<main class="container">
+    <header class="masthead">
+        <h1>CS184/284A Fall 2026<br>Homework 4: Cloth Simulation and Shaders</h1>
+        <p>Name: Jameson Hearn</p>
+        <p>Public webpage: <a href="https://cal-cs184-student.github.io/hw4-jph/">cal-cs184-student.github.io/hw4-jph/</a></p>
+        <p>Code repository: <a href="https://github.com/cal-cs184-student/hw4-jph">github.com/cal-cs184-student/hw4-jph</a></p>
+    </header>
 
-			.container {
-				margin: 0 auto;
-				padding: 60px 20%;
-			}
+    <nav class="toc" aria-label="Report sections">
+        <ul>
+            <li><a href="#overview">Overview</a></li>
+            <li><a href="#part1">Part 1: Masses and springs</a></li>
+            <li><a href="#part2">Part 2: Numerical integration</a></li>
+            <li><a href="#part3">Part 3: Object collisions</a></li>
+            <li><a href="#part4">Part 4: Self-collisions</a></li>
+            <li><a href="#part5">Part 5: Shaders</a></li>
+        </ul>
+    </nav>
 
-			figure {
-				text-align: center;
-			}
+    <section aria-labelledby="overview">
+        <h2 id="overview">Overview</h2>
+        <p>For this homework I built a cloth simulator out of a grid of point masses connected by springs. I started by laying out the grid and its structural, shearing, and bending springs, then used damped Verlet integration to move the masses under gravity and spring forces. From there I added collisions so the cloth can land on spheres and planes without passing through them, plus a spatial map that cuts down how many point-mass pairs need to be checked for self-collision. The last part was writing GPU shaders for diffuse and Blinn-Phong lighting, texture mapping, bump and displacement mapping, and mirror reflections from an environment map.</p>
+        <p>One thing that helped throughout was keeping the physics and the rendering separate in my head. Changing stiffness or density changes how the cloth actually moves, while changing a fragment shader only changes how that same geometry is lit. Displacement mapping sits in between, since it moves the rendered vertices without touching the simulated masses on the CPU. Because of this split, I could pause on a single pose and flip between shaders without restarting the simulation, which made the comparisons much easier to line up.</p>
+        <p>The main bugs I ran into were keeping point-mass pointers valid, getting the signs right on spring forces, stopping the cloth from over-stretching, avoiding divide-by-zero when two masses land on exactly the same spot, and giving the shaders a valid tangent frame.</p>
+    </section>
 
-			img {
-				display: inline-block;
-			}
+    <section aria-labelledby="part1">
+        <h2 id="part1">Part 1: Masses and springs</h2>
+        <h3>Constructing the grid</h3>
+        <p><code>Cloth::buildGrid</code> creates an evenly spaced grid of <code>num_width_points × num_height_points</code> masses. With \(W\) columns and \(H\) rows, the spacing is \(\Delta x = \text{width}/(W-1)\) and \(\Delta y = \text{height}/(H-1)\), so the first and last masses sit right on the cloth's edges instead of stopping one step short. Horizontal cloth lies in the xz plane at \(y=1\). Vertical cloth lies in the xy plane, with a small random z offset in \([-0.001,0.001]\) to nudge it slightly out of plane.</p>
+        <p>Masses are stored in row-major order, \(i=yW+x\), so x changes fastest. Any mass whose grid coordinate shows up in the scene's pinned list gets marked as pinned. I add every mass before creating any springs, since growing the vector can move the masses in memory and break the pointers the springs hold onto.</p>
+        <h3>Spring connectivity</h3>
+        <ul>
+            <li><strong>Structural:</strong> connects to the neighbor directly to the left and directly above.</li>
+            <li><strong>Shearing:</strong> connects to the upper-left and upper-right diagonal neighbors.</li>
+            <li><strong>Bending:</strong> connects to the masses two columns to the left and two rows above.</li>
+        </ul>
+        <p>Boundary checks keep springs from wrapping around to the next row or reaching off the grid, and only looking left and up means each spring gets added once instead of twice. Each spring saves its starting length as its rest length.</p>
+        <h3>Wireframe comparisons — <code>pinned2.json</code></h3>
+        <div class="compare three">
+            <figure><img src="images/part1_wireframe_no_shearing.png" alt="Cloth wireframe with shearing connections disabled"><figcaption><strong>No shearing.</strong> Only the structural and bending springs are shown.</figcaption></figure>
+            <figure><img src="images/part1_wireframe_only_shearing.png" alt="Cloth wireframe showing only diagonal shearing connections"><figcaption><strong>Only shearing.</strong> Just the diagonal springs.</figcaption></figure>
+            <figure><img src="images/part1_wireframe_all_constraints.png" alt="Cloth wireframe with structural, shearing, and bending connections"><figcaption><strong>All constraints.</strong> All three spring types together.</figcaption></figure>
+        </div>
+    </section>
 
-			body {
-				font-family: 'Inter', sans-serif;
-			}
-		</style>
-	</head>
-	<body>
-		<div class="container">
-		<h1>CS184/284A Spring 2025 Homework 4 Write-Up</h1>
-		<div style="text-align: center;">Names: </div>
+    <section aria-labelledby="part2">
+        <h2 id="part2">Part 2: Simulation via numerical integration</h2>
+        <h3>Accumulating forces</h3>
+        <p>At the start of each substep, I overwrite every mass's force with the total external force, \(m\sum_j a_j\). This clears out last step's forces and applies gravity in one go. Then, for each enabled spring, I find its current length and apply Hooke's law along the line between its two endpoints:</p>
+        <div class="equation">\[\mathbf{F}_a=k_s(L-L_0)\frac{\mathbf{p}_b-\mathbf{p}_a}{L},\qquad \mathbf{F}_b=-\mathbf{F}_a.\]</div>
+        <p>A stretched spring pulls its endpoints together, and a compressed one pushes them apart. Since the two forces are equal and opposite, the springs never add any net force to the cloth as a whole. Bending springs use \(0.2k_s\), and I skip any spring with zero length since its direction is undefined. The three constraint toggles in the GUI control which spring types get included.</p>
+        <h3>Damped Verlet integration and stretch limits</h3>
+        <p>For each unpinned mass, the acceleration is \(\mathbf{a}=\mathbf{F}/m\), and the difference between its current and previous positions stands in for velocity times the timestep. With damping given as a percentage, the update is:</p>
+        <div class="equation">\[\mathbf{x}_{t+\Delta t}=\mathbf{x}_t+\left(1-\frac{d}{100}\right)(\mathbf{x}_t-\mathbf{x}_{t-\Delta t})+\frac{\mathbf{F}}{m}\Delta t^2.\]</div>
+        <p>After computing the new position, I save the old one into <code>last_position</code>. Pinned masses are skipped entirely. A final pass then caps every spring at \(1.1L_0\): any extra length gets pulled back along the spring, split evenly if both ends are free, or applied all to the free end if the other is pinned. If both ends are pinned, the spring is left alone. This pass fixes springs one at a time rather than solving them all at once, so it's a quick correction and not an exact solve.</p>
+        <div class="specs"><table>
+            <caption>Scene-file defaults (individual experiments below list any values I changed)</caption>
+            <thead><tr><th scope="col">Parameter</th><th scope="col">Value</th></tr></thead>
+            <tbody>
+                <tr><th scope="row">Spring stiffness</th><td>\(k_s=5000\)</td></tr>
+                <tr><th scope="row">Internal density parameter</th><td><code>cp-&gt;density = 150</code>; displayed density field = 15</td></tr>
+                <tr><th scope="row">Damping</th><td>0.2% per simulation substep</td></tr>
+                <tr><th scope="row">Cloth grid</th><td>50 × 50 points over a 1 × 1 sheet</td></tr>
+            </tbody>
+        </table></div>
+        <p>For each comparison, I reset the cloth with <kbd>R</kbd>, paused with <kbd>P</kbd> to change one parameter, then resumed with <kbd>P</kbd>, keeping the scene, camera, and everything else the same.</p>
 
-		<br>
+        <h3>Changing spring stiffness</h3>
+        <p>All of these runs use <code>pinned2.json</code>. The three stills use \(k_s\) = 500, 5,000 (default), and 50,000, all taken once the cloth had settled into its final resting state. The video compares a wider range: 100, 5,000, and 500,000.</p>
+        <div class="compare three">
+            <figure><img src="images/part2_ks_500.png" alt="Pinned-cloth stiffness experiment at ks 500, at rest"><figcaption><strong>Low stiffness:</strong> \(k_s=500\), at rest.</figcaption></figure>
+            <figure><img src="images/part2_ks_5000.png" alt="Pinned-cloth stiffness experiment at ks 5000, at rest"><figcaption><strong>Default stiffness:</strong> \(k_s=5000\), at rest.</figcaption></figure>
+            <figure><img src="images/part2_ks_50000.png" alt="Pinned-cloth stiffness experiment at ks 50000, at rest"><figcaption><strong>High stiffness:</strong> \(k_s=50000\), at rest.</figcaption></figure>
+        </div>
+        <p>Higher stiffness gives the cloth very little creasing, and it ends up looking noticeably flatter once it drops into its resting state. This lines up with what \(k_s\) does: a lower value means a weaker restoring force for the same stretch, so gravity can pull the cloth out of shape more easily, while a higher value resists stretching much more strongly. Even at low stiffness, though, the 10% stretch limit keeps the cloth from stretching out indefinitely.</p>
+        <figure>
+            <video controls preload="metadata" aria-label="Spring stiffness comparison recording"><source src="images/spring_constant_comparison.mp4" type="video/mp4">Your browser cannot play this recording.</video>
+            <div class="print-only"><img src="images/part2_ks_5000.png" alt="Representative stiffness experiment still"><p class="video-link">Representative still, not an extracted video frame. Watch the recording on the public webpage.</p></div>
+            <figcaption><strong>Stiffness comparison:</strong> \(k_s\) = 100, 5,000 (default), and 500,000. <a href="images/spring_constant_comparison.mp4">Open video</a>.</figcaption>
+        </figure>
 
-		Link to webpage: (TODO) <a href="https://cs184.eecs.berkeley.edu/sp25">cs184.eecs.berkeley.edu/sp25</a>
+        <h3>Changing density</h3>
+        <p>Every density run uses the default \(k_s=5000\). The stills use densities of 1.5, 15, and 150 g/cm², and the video uses 15, 150, and 1,500.</p>
+        <div class="compare three">
+            <figure><img src="images/part2_pinned2_density_1p5.png" alt="Pinned2 density experiment at 1.5 g/cm²"><figcaption><strong>Density 1.5 g/cm².</strong></figcaption></figure>
+            <figure><img src="images/part2_pinned2_density_15.png" alt="Pinned2 density experiment at 15 g/cm²"><figcaption><strong>Density 15 g/cm²</strong> (default).</figcaption></figure>
+            <figure><img src="images/part2_pinned2_density_150.png" alt="Pinned2 density experiment at 150 g/cm²"><figcaption><strong>Density 150 g/cm².</strong></figcaption></figure>
+        </div>
+        <p>The most notable thing here is that changing density gives the same kind of effect as changing stiffness, as long as the ratio between the two stays the same. For example, density 1.5 with \(k_s\) = 5,000 behaves the same as density 15 with \(k_s\) = 50,000. So raising density looks just like lowering stiffness by the same factor, and lowering density looks like raising it.</p>
+        <p>The math explains why. Density sets each point mass through \(m=\text{width}\,\text{height}\,\rho/(WH)\), so a spring's contribution to a mass's acceleration scales with \(k_s/m\). Gravity's acceleration stays at \(g\) no matter how heavy the mass is (\(mg/m=g\)), and damping doesn't depend on mass either. That leaves \(k_s/\rho\) as the only thing that actually matters, which is why a heavier cloth doesn't fall any faster, but it does sag and crease more against the same springs.</p>
+        <figure>
+            <video controls preload="metadata" aria-label="Density comparison recording"><source src="images/density_comparison.mp4" type="video/mp4">Your browser cannot play this recording.</video>
+            <div class="print-only"><img src="images/part2_pinned2_density_15.png" alt="Representative density comparison still"><p class="video-link">Representative still, not an extracted video frame. Watch the recording on the public webpage.</p></div>
+            <figcaption><strong>Density comparison:</strong> 15, 150, and 1,500 g/cm² at \(k_s=5000\). <a href="images/density_comparison.mp4">Open video</a>.</figcaption>
+        </figure>
 
-		<br>
+        <h3>Changing damping</h3>
+        <p>Damping scales down the previous-step displacement, so the cloth keeps a little less of its velocity every substep. More damping means less overshoot and less lingering oscillation, but pushing it too high also makes the cloth slow and sluggish to settle. Damping mostly changes how the cloth gets to its resting shape, not what that shape ends up being.</p>
+        <div class="compare">
+            <figure><video controls preload="metadata" aria-label="Damping comparison recording, 0.02 to 0.2"><source src="images/damping_comparison.mp4" type="video/mp4">Your browser cannot play this recording.</video><figcaption><strong>Damping 0.02 → 0.2.</strong> <a href="images/damping_comparison.mp4">Open video</a>.</figcaption></figure>
+            <figure><video controls preload="metadata" aria-label="Damping recording, 0 to 1.0"><source src="images/damping_zero_to_max.mp4" type="video/mp4">Your browser cannot play this recording.</video><figcaption><strong>Damping 0 → 1.0.</strong> <a href="images/damping_zero_to_max.mp4">Open video</a>.</figcaption></figure>
+        </div>
+        <p>In the left video, the cloth starts at a damping of 0.02 and drops with a bouncy motion, kind of like a lightweight rubber sheet. Toward the end I raise it to 0.2 (the default), and the sheet falls toward its bottom position and stops moving, with all of its momentum gone.</p>
+        <p>The right video starts at zero damping, where the sheet ripples forward and back with no visible loss of momentum at all. Once I increase the damping to 1.0, it drops very slowly to its bottom position and then stops moving entirely.</p>
 
-		Link to GitHub repository: (TODO) <a href="https://cs184.eecs.berkeley.edu/sp25">cs184.eecs.berkeley.edu/sp25</a>
+        <h3>Final resting state — <code>pinned4.json</code></h3>
+        <figure><img src="images/part2_pinned4_rest.png" alt="Shaded cloth at rest with four pinned corners"><figcaption><strong>Four-corner pinned cloth at rest</strong> (<code>pinned4.json</code>).</figcaption></figure>
+    </section>
 
-		<figure>
-			<img src="clothsim.png" alt="Cloth draped over sphere" style="width:70%"/>
-			<figcaption>You can add images with captions!</figcaption>
-		</figure>
+    <section aria-labelledby="part3">
+        <h2 id="part3">Part 3: Handling collisions with other objects</h2>
+        <h3>Sphere collision response</h3>
+        <p><code>Sphere::collide</code> checks whether a mass's current position is on or inside the sphere. If a free mass is inside, I take the direction from the sphere's center to that mass, normalize it, and extend it out to the radius to get the tangent point. The correction is then measured from <code>last_position</code> and scaled by \(1-f\), where \(f\) is the sphere's friction:</p>
+        <div class="equation">\[\mathbf{p}_{\mathrm{tan}}=\mathbf{o}+r\frac{\mathbf{p}-\mathbf{o}}{\|\mathbf{p}-\mathbf{o}\|},\qquad \mathbf{p}_{\mathrm{new}}=\mathbf{p}_{\mathrm{last}}+(1-f)(\mathbf{p}_{\mathrm{tan}}-\mathbf{p}_{\mathrm{last}}).\]</div>
+        <p>If a mass lands exactly on the center, I fall back to a fixed direction, and pinned masses are never moved. This follows the assignment's simple position-correction approach rather than a full continuous collision or friction solver.</p>
+        <h3>Resting on the sphere — stiffness comparison</h3>
+        <div class="compare three">
+            <figure><img src="images/part3_sphere_rest_ks_500.png" alt="Cloth resting on a sphere with ks 500"><figcaption><strong>\(k_s=500\).</strong></figcaption></figure>
+            <figure><img src="images/part3_sphere_rest_ks_5000.png" alt="Cloth resting on a sphere with ks 5000"><figcaption><strong>\(k_s=5000\)</strong> (default).</figcaption></figure>
+            <figure><img src="images/part3_sphere_rest_ks_50000.png" alt="Cloth resting on a sphere with ks 50000"><figcaption><strong>\(k_s=50000\).</strong></figcaption></figure>
+        </div>
+        <p>At \(k_s\) = 500, the sheet folds heavily over the sphere, as if it had a lot of weight or very strong gravity, and it tightly shows off the sphere's silhouette. At 5,000, it lies over the sphere a bit more stiffly. The outline is still clear, but the folds are fewer and bigger. At 50,000, the sheet sits quite stiffly on top. You can still somewhat make out the outline, but there are only a few large folds, almost as if the material were thicker and less like fabric.</p>
+        <p>This matches the density results from Part 2: lowering \(k_s\) has the same effect as making the cloth heavier, so the low-stiffness sheet wraps around the sphere the way a heavy cloth would.</p>
+        <figure>
+            <video controls preload="metadata" aria-label="Cloth sliding off the sphere"><source src="images/cloth_sliding_off_sphere.mp4" type="video/mp4">Your browser cannot play this recording.</video>
+            <div class="print-only"><img src="images/part3_sphere_rest_ks_5000.png" alt="Representative sphere collision still"><p class="video-link">Representative resting still, not an extracted frame of the sliding recording.</p></div>
+            <figcaption><strong>Cloth sliding off the sphere</strong> (density 15 g/cm², \(k_s=5000\)). <a href="images/cloth_sliding_off_sphere.mp4">Open video</a>.</figcaption>
+        </figure>
+        <p>The video shows the sheet first resting on the sphere after falling, using the default density and stiffness. After a while it slowly starts to slide off one side, since its mass isn't perfectly balanced across the sphere. This also shows that there's no friction holding it in place.</p>
+        <h3>Plane collision response and resting state</h3>
+        <p>For the plane, I compute the signed distances \(s_{\mathrm{last}}\) and \(s_{\mathrm{current}}\) along its normal, and a correction kicks in when the mass crosses from one side to the other. The tangent point is the current position projected straight onto the plane, which keeps any sliding motion along the surface. I offset that point by <code>SURFACE_OFFSET = 0.0001</code> back toward the side the mass came from, then apply the same friction-scaled correction from <code>last_position</code>. A mass moving away from the plane on its normal side isn't clamped, and pinned masses stay put.</p>
+        <p><code>Cloth::simulate</code> runs every collision object against every mass after integration and self-collision, and the spring-length cap runs after that, matching the order the assignment lays out.</p>
+        <figure><img src="images/part3_plane_rest.png" alt="Shaded cloth lying at rest on the plane"><figcaption><strong>Cloth at rest on the plane.</strong></figcaption></figure>
+    </section>
 
-		<!--
-		We've already added one heading per part, to make your write-up as navigable when grading. Please fit your write-up within these sections!
-		-->
+    <section aria-labelledby="part4">
+        <h2 id="part4">Part 4: Handling self-collisions</h2>
+        <h3>Spatial map and separation corrections</h3>
+        <p>Checking every pair of point masses would take quadratic time, so instead I rebuild a map of spatial buckets each substep. The cells are \(w=3\,\text{width}/W\) by \(h=3\,\text{height}/H\) by \(t=\max(w,h)\), and I use floor division to get each mass's cell coordinates so that negative positions land in the right cells too.</p>
+        <p>The map still uses float keys, as the assignment requires. Rather than squashing the three coordinates into one float, which can round two different cells to the same key, I keep a small registry that hands out consecutive whole-number float IDs to each cell during a build. The registry and buckets are cleared whenever the map is rebuilt, the cloth is reset, or it's destroyed. It's a bit of extra bookkeeping, but it means unrelated cells never get merged by rounding.</p>
+        <p><code>self_collide</code> only checks the other masses in the same bucket, skips the mass itself, and builds a correction for any neighbor closer than \(2\,\text{thickness}\). Each correction points away from that neighbor with a length of \(2\,\text{thickness}-d\). I average the corrections, divide by <code>simulation_steps</code>, and apply the result to just the mass being checked, as long as it's free. If two masses overlap exactly, I use their previous separation direction, or a fixed fallback if that doesn't work either.</p>
+        <p>This cuts down the number of checks when the masses are spread out, but it doesn't catch everything. A very crowded bucket can still mean a lot of pair checks, and since the assignment only searches within one bucket, neighbors just across a cell boundary get missed. The correction is also spread over several substeps instead of pushing every pair apart all at once.</p>
+        <h3>Falling and folding sequence</h3>
+        <p>These three captures use <code>selfCollision.json</code> with a lower density and higher stiffness than standard, density 10 and \(k_s\) = 50,000 instead of the default 15 and 5,000, which gives a higher \(k_s/\rho\) ratio.</p>
+        <div class="compare three">
+            <figure><img src="images/part4_self_collision_initial.png" alt="Folded cloth just after landing on the plane"><figcaption><strong>Just after landing.</strong> A few curved folds after the first self-contact.</figcaption></figure>
+            <figure><img src="images/part4_self_collision_middle.png" alt="Cloth a few seconds later, with one full fold remaining"><figcaption><strong>A few seconds later.</strong> Down to one full fold.</figcaption></figure>
+            <figure><img src="images/part4_self_collision_rest.png" alt="Cloth nearly flat, with one corner still folded over"><figcaption><strong>Many seconds later.</strong> Nearly flat, with one corner still folded over.</figcaption></figure>
+        </div>
+        <p>The first photo shows the sheet just after it falls onto the plane and folds onto itself. It has a few curved folds, kind of like a long sheet of wrapping paper laid out and folded over a few times. In the middle photo, a few seconds later, it has started to flatten out and now only has one full fold left. The last photo shows the sheet after many seconds of very little movement. It's almost entirely flat, except for one corner that's still slightly folded over. It likely would have flattened out completely given more time, but the movement was extremely slow by that point.</p>
+        <h3>Density and stiffness during folding</h3>
+        <p>The same ratio from Part 2 drives the folding behavior here. At a fixed grid size, how strongly the springs move each mass depends on \(k_s/m\), and the mass is proportional to density. Raising \(k_s\) or lowering density makes the cloth act stiffer relative to its weight, while lowering \(k_s\) or raising density does the opposite. The ratio doesn't predict the exact folds on its own, though, since contact, gravity, damping, and the stretch limit all play a part too.</p>
+        <div class="compare">
+            <figure><img src="images/part4_high_density_ks_ratio_increased_ks.png" alt="Self-collision with density 15 and ks 75000"><figcaption><strong>Increased \(k_s\):</strong> density 15, \(k_s\) = 75,000.</figcaption></figure>
+            <figure><img src="images/part4_high_density_ks_ratio_lowered_density.png" alt="Self-collision with density 1 and ks 5000"><figcaption><strong>Reduced density:</strong> density 1, \(k_s\) = 5,000.</figcaption></figure>
+            <figure><img src="images/part4_low_density_ks_ratio_decreased_ks.png" alt="Self-collision with density 15 and ks 500"><figcaption><strong>Decreased \(k_s\):</strong> density 15, \(k_s\) = 500.</figcaption></figure>
+            <figure><img src="images/part4_low_density_ks_ratio_increased_density.png" alt="Self-collision with density 150 and ks 5000"><figcaption><strong>Increased density:</strong> density 150, \(k_s\) = 5,000.</figcaption></figure>
+        </div>
+        <p>I set these up as two pairs, where each pair keeps the same ratio. Increasing \(k_s\) to 75,000 and dropping density to 1 both give the cloth a high \(k_s/\rho\) compared to the default (\(15/75{,}000\) and \(1/5{,}000\) work out to the same ratio). Decreasing \(k_s\) to 500 and raising density to 150 both give it a low ratio (\(15/500\) and \(150/5{,}000\) are also equal).</p>
+        <p>The high-ratio pair folds into a few large, smooth, rounded folds, almost like rolled-up tubes lying side by side, with barely any small wrinkles. The low-ratio pair does the opposite: the cloth crumples into lots of small wrinkles and piles up on itself in a much more compact, messy heap, behaving more like a heavy, loose fabric. Within each pair the overall look matches, which lines up with the ratio being what matters. The exact folds aren't identical, though, since each still was captured at its own moment in its own run.</p>
+        <figure>
+            <video controls preload="metadata" aria-label="Density and stiffness self-collision drop recording"><source src="images/part4_high_density_ks_ratio_drop.mp4" type="video/mp4">Your browser cannot play this recording.</video>
+            <div class="print-only"><img src="images/part4_self_collision_middle.png" alt="Representative self-collision sequence still"><p class="video-link">Representative sequence still, not an extracted frame of this parameter recording.</p></div>
+            <figcaption><strong>Self-collision drop recording</strong> (<code>selfCollision.json</code>, density 10, \(k_s=50000\)). <a href="images/part4_high_density_ks_ratio_drop.mp4">Open video</a>.</figcaption>
+        </figure>
+    </section>
 
-		<h2>Overview</h2>
-		Give a high-level overview of what you implemented in this homework. Think about what you've built as a whole. Share your thoughts on what interesting things you've learned from completing the homework.
-
-		<h2>Part 1: Masses and springs</h2>
-		Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat. Duis aute irure dolor in reprehenderit in voluptate velit esse cillum dolore eu fugiat nulla pariatur. Excepteur sint occaecat cupidatat non proident, sunt in culpa qui officia deserunt mollit anim id est laborum.
-
-		<p>Here is an example 2x2 gridlike structure using an HTML table. Each <b>tr</b> is a row and each <b>td</b> is a column in that row. You might find this useful for framing and showing your result images in an organized fashion.</p>
-		<div style="display: flex; flex-direction: column; align-items: center;">
-			<table style="width: 100%; text-align: center; border-collapse: collapse;">
-			  <tr>
-				<td style="text-align: center;">
-				  <img src="clothsim.png" width="400px"/>
-				  <figcaption>Caption goes here.</figcaption>
-				</td>
-				<td style="text-align: center;">
-				  <img src="clothsim.png" width="400px"/>
-				  <figcaption>Caption goes here.</figcaption>
-				</td>
-			  </tr>
-			  <tr>
-				<td style="text-align: center;">
-				  <img src="clothsim.png" width="400px"/>
-				  <figcaption>Caption goes here.</figcaption>
-				</td>
-				<td style="text-align: center;">
-				  <img src="clothsim.png" width="400px"/>
-				  <figcaption>Caption goes here.</figcaption>
-				</td>
-			  </tr>
-			</table>
-		</div>
-
-		<h2>Part 2: Simulation via numerical integration</h2>
-		Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat. Duis aute irure dolor in reprehenderit in voluptate velit esse cillum dolore eu fugiat nulla pariatur. Excepteur sint occaecat cupidatat non proident, sunt in culpa qui officia deserunt mollit anim id est laborum.
-
-		<h2>Part 3: Handling collisions with other objects</h2>
-		Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat. Duis aute irure dolor in reprehenderit in voluptate velit esse cillum dolore eu fugiat nulla pariatur. Excepteur sint occaecat cupidatat non proident, sunt in culpa qui officia deserunt mollit anim id est laborum.
-
-		<h2>Part 4: Handling self-collisions</h2>
-		Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat. Duis aute irure dolor in reprehenderit in voluptate velit esse cillum dolore eu fugiat nulla pariatur. Excepteur sint occaecat cupidatat non proident, sunt in culpa qui officia deserunt mollit anim id est laborum.
-
-		<h2>Part 5: Shaders</h2>
-		Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat. Duis aute irure dolor in reprehenderit in voluptate velit esse cillum dolore eu fugiat nulla pariatur. Excepteur sint occaecat cupidatat non proident, sunt in culpa qui officia deserunt mollit anim id est laborum.
-
-		<h2>(Optional) Part 6: Extra Credit - Additional cloth simulation features!</h2>
-		Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat. Duis aute irure dolor in reprehenderit in voluptate velit esse cillum dolore eu fugiat nulla pariatur. Excepteur sint occaecat cupidatat non proident, sunt in culpa qui officia deserunt mollit anim id est laborum.
-		
-		<h2>Additional Notes (please remove)</h2>
-		<ul>
-			<li>You can also add code if you'd like as so: <code>code code code</code></li>
-			<li>If you'd like to add math equations, 
-				<ul>
-					<li>You can write inline equations like so: \( a^2 + b^2 = c^2 \)</li>
-					<li>You can write display equations like so: \[ a^2 + b^2 = c^2 \]</li>
-				</ul>
-			</li>
-		</ul>
-		</div>
-	</body>
+    <section aria-labelledby="part5">
+        <h2 id="part5">Part 5: Shaders</h2>
+        <h3>How vertex and fragment shaders work together</h3>
+        <p>A shader program is a pair of small programs, linked together and run on the GPU, that decide where geometry shows up on screen and what color it gets. The vertex shader runs once per vertex and reads attributes like position, normal, tangent, and UV coordinates. It transforms the position into clip space for <code>gl_Position</code> and passes world-space information along to the next stage. Once the triangles are rasterized, those outputs get interpolated across every fragment inside them.</p>
+        <p>The fragment shader then takes those interpolated values, along with uniforms shared by the whole draw call like the camera, light, material color, and textures, and computes <code>out_color</code>. A fragment is one rasterization sample, which isn't always the same as a whole pixel. Because of this split, different fragment shaders can give the same geometry completely different materials, and a vertex shader like the displacement one can reshape the geometry before it's ever rasterized.</p>
+        <h3>Diffuse and Blinn-Phong lighting</h3>
+        <p>The diffuse shader uses Lambert's cosine term, inverse-square falloff from the point light, and a diffuse color coefficient. Blinn-Phong builds on that by adding ambient and specular terms. Ambient is a flat, constant stand-in for indirect light. Diffuse depends on how directly the surface faces the light. Specular adds a highlight that depends on where you're viewing from, using the halfway vector \(\mathbf{h}=\operatorname{normalize}(\mathbf{l}+\mathbf{v})\).</p>
+        <div class="equation">\[L=k_aI_a+k_d\frac{I}{r^2}\max(0,\mathbf{n}\cdot\mathbf{l})+k_s\frac{I}{r^2}\max(0,\mathbf{n}\cdot\mathbf{h})^p.\]</div>
+        <p>My implementation uses \(k_a=0.1\,\mathbf{c}\), \(k_d=0.8\,\mathbf{c}\), \(k_s=(0.4,0.4,0.4)\), \(I_a=(1,1,1)\), and \(p=32\), where \(\mathbf{c}\) comes from the color control. A larger \(p\) makes the highlight smaller and tighter. (This \(k_s\) is the specular coefficient, not the cloth's spring stiffness.) To get the isolated screenshots, I added three extra fragment shaders that output just one term each, without touching the simulation.</p>
+        <div class="compare">
+            <figure><img src="images/part5_phong_ambient.png" alt="Cloth shaded with only the Blinn-Phong ambient term"><figcaption><strong>Ambient only.</strong></figcaption></figure>
+            <figure><img src="images/part5_phong_diffuse.png" alt="Cloth shaded with only the Blinn-Phong diffuse term"><figcaption><strong>Diffuse only.</strong></figcaption></figure>
+            <figure><img src="images/part5_phong_specular.png" alt="Cloth shaded with only the Blinn-Phong specular term"><figcaption><strong>Specular only.</strong></figcaption></figure>
+            <figure><img src="images/part5_phong_full.png" alt="Cloth shaded with all Blinn-Phong components"><figcaption><strong>Full model.</strong></figcaption></figure>
+        </div>
+        <p>All four shots use the same setup and framing. The ambient-only render shows up as a flat dark gray, though not quite black, since it ignores the light's direction entirely. The diffuse-only render picks up dark shadows wherever the cloth turns away from the light. The specular-only render comes out pitch black. The material does have a specular coefficient of 0.4, so this most likely comes from the tight \(p=32\) highlight combined with where the light and camera sit: no part of the cloth in this pose faces the halfway vector closely enough for a highlight to show up. The full model adds everything together and gives a cleaner overall shading than any one term on its own.</p>
+        <h3>Custom texture mapping</h3>
+        <p>The texture shader samples <code>texture(u_texture_1, v_uv)</code> and outputs that color directly. The UV coordinates map each point on the cloth to a point in the image, and rasterization interpolates them smoothly across each triangle. Unlike Phong, this shader doesn't add any lighting on top of the texture.</p>
+        <figure><img src="images/part5_texture_custom.png" alt="Cloth rendered with a rough, colorless stone-like texture"><figcaption><strong>Custom texture</strong> (<code>textures/texture_1.png</code>).</figcaption></figure>
+        <p>For my custom texture, I swapped <code>texture_1.png</code> for an image of a rough, colorless surface, similar to black-and-white sandstone or some other porous, rocky surface. The image is available under license from Pngtree (© 2017–2026 Pngtree).</p>
+        <h3>Bump mapping: changing normals</h3>
+        <p>For bump mapping, I treat the red channel of the height map as a height function. I sample one texel over in both u and v, using the texture's actual dimensions, to get the height differences \(dU\) and \(dV\), and scale both by the height and normal scaling controls. The perturbed local normal \((-dU,-dV,1)\) is then transformed by the tangent–bitangent–normal matrix, normalized, and fed into the same Blinn-Phong lighting as before.</p>
+        <p>The cloth's tangent comes from the current triangle's positions and UV derivatives. In the fragment shader, I make it perpendicular to the interpolated normal and then build the bitangent with a cross product, with a fallback axis in case the tangent comes out degenerate. This gives a proper orthonormal frame, instead of assuming a fixed x-axis tangent still makes sense after the cloth has folded.</p>
+        <figure><img src="images/part5_bump_cloth.png" alt="Bump-mapped cloth using the brick height map"><figcaption><strong>Bump mapping on cloth</strong> (brick height map). Only the normals change; the simulated vertex positions stay the same.</figcaption></figure>
+        <h3>Displacement mapping and sphere mesh resolution</h3>
+        <p>Displacement mapping samples the height at each vertex and pushes the model-space position out along its original normal: \(\mathbf{p}'=\mathbf{p}+\mathbf{n}\,h(u,v)\,k_h\). Both the world-space and clip-space positions come from this displaced vertex, and the fragment shader then applies the same height-based normal adjustment as bump mapping.</p>
+        <p>All of the bump and displacement captures use the brick wall height map that came with the assignment, at the recommended settings: \((k_n,k_h)=(2,1)\) for bump and \((100,0.02)\) for displacement. This isn't the default height map. The brick image was originally <code>texture_3.png</code>, so I renamed the original <code>texture_2.png</code> to <code>texture_2a.png</code> and saved the brick image as <code>texture_2.png</code> so the shaders would load it.</p>
+        <div class="compare">
+            <figure><img src="images/part5_bump_sphere_16.png" alt="Bump-mapped sphere with 16 latitude and longitude subdivisions"><figcaption><strong>Bump, 16 × 16</strong> (<code>-o 16 -a 16</code>).</figcaption></figure>
+            <figure><img src="images/part5_displacement_sphere_16.png" alt="Displacement-mapped sphere with 16 latitude and longitude subdivisions"><figcaption><strong>Displacement, 16 × 16.</strong></figcaption></figure>
+            <figure><img src="images/part5_bump_sphere_128.png" alt="Bump-mapped sphere with 128 latitude and longitude subdivisions"><figcaption><strong>Bump, 128 × 128</strong> (<code>-o 128 -a 128</code>).</figcaption></figure>
+            <figure><img src="images/part5_displacement_sphere_128.png" alt="Displacement-mapped sphere with 128 latitude and longitude subdivisions"><figcaption><strong>Displacement, 128 × 128.</strong></figcaption></figure>
+        </div>
+        <p>Bump mapping can add fine lighting detail without adding any geometry, but it can't change the silhouette or make anything actually stick out. Displacement does change the geometry, so in principle it can change the outline and give the surface real depth. Its detail is limited by how many vertices there are to sample the height map, though: a coarse mesh skips over everything between its vertices, while a denser one can pick up more of the variation.</p>
+        <p>In these captures the bump and displacement spheres look nearly identical at both resolutions. With \(k_h=0.02\), the vertices only move a very small amount, so the outline doesn't visibly bulge where the bricks are. The bigger difference is between the two mesh resolutions. At 16 × 16, the edge of the sphere looks slightly faceted, while at 128 × 128 it's smooth all the way around. The brick and crack detail looks about the same in both, since the bump-style normals are calculated per fragment and don't depend on the vertex count. One more thing to note: on the sphere, the displacement is in model space, so it also gets scaled by the sphere's transform, and the height control isn't exactly a world-space distance.</p>
+        <h3>Environment-mapped mirror reflections</h3>
+        <p>The mirror shader computes the outgoing view direction from the fragment to the camera, \(\mathbf{w}_o=\operatorname{normalize}(\mathbf{c}-\mathbf{p})\). GLSL's <code>reflect</code> expects an incoming vector, so I reflect \(-\mathbf{w}_o\) across the normalized surface normal, then use that direction to look up a color in <code>u_texture_cubemap</code>.</p>
+        <p>The cubemap stands in for a faraway environment, so no actual reflection rays get traced through the scene. The reflection updates as the camera and surface normals change, but it can't show the cloth reflecting itself or any other nearby object unless that object is already baked into the cubemap.</p>
+        <div class="compare">
+            <figure><img src="images/part5_mirror_cloth.png" alt="Cloth rendered with environment-mapped mirror reflections"><figcaption><strong>Mirror cloth.</strong> The reflection shifts as the cloth's normals change across its surface.</figcaption></figure>
+            <figure><img src="images/part5_mirror_sphere.png" alt="Sphere rendered with environment-mapped mirror reflections"><figcaption><strong>Mirror sphere.</strong> The curved normals sample different directions of the cubemap.</figcaption></figure>
+        </div>
+        <h3>Capture controls and optional custom shader</h3>
+        <p>I added a <strong>Show cloth</strong> checkbox that hides just the cloth, so I could get clean sphere screenshots without anything in the way. It doesn't stop the physics, so I also paused the simulation for each capture. The isolated Phong shaders are only there for the comparisons above and aren't meant as an extra custom material.</p>
+        <p>I didn't write a separate custom shader, and the provided <code>Custom</code> placeholder isn't being submitted as extra credit.</p>
+    </section>
+</main>
+</body>
 </html>
